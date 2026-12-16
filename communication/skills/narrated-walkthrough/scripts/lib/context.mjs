@@ -8,14 +8,18 @@
 //      The first rule whose pattern matches the repo's git remote (origin) picks the theme.
 //   3. repo config      <repo>/.walkthrough/config.json
 //        { "theme": "name" | { "extends": "midnight", "tokens": {...}, "brand": {...} },
-//          "brand": {...}, "footer": "...", "voice": {...}, "lexicon": {...}, "timing": {...}, "motion": true }
+//          "brand": {...}, "footer": "...", "voice": {...}, "lexicon": {...}, "pronounce": {...},
+//          "timing": {...}, "motion": true }
+//      Pronunciations (word → misaki phonemes) also come from the machine config, over the skill's
+//      built-in list (scripts/lib/pronunciations.json).
 //   4. the spec itself (and --theme on the command line)
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { ConfigError, HOME, MACHINE_CONFIG, NAME, machineConfig, readJson } from './paths.mjs';
 import { FALLBACK_THEME, loadTheme, withLogo } from './theme.mjs';
-import { REVERB, mergeVoices } from './tts.mjs';
+import { BUILTIN_PRONUNCIATIONS } from './speakable.mjs';
+import { mergeVoices } from './tts.mjs';
 
 const git = (dir, args) => {
   try {
@@ -53,7 +57,6 @@ const show = (v) => JSON.stringify(v);
 // Limits, so a config (perhaps a repo's) can't ask for hours of still frames or a stalled engine.
 const MAX_PAUSE = 30; // lead, gap, hold: seconds
 const MAX_SILENT = 600; // a silent slide: seconds
-const MAX_TTS_STEPS = 200; // Reverb's sampling steps
 const SPEED = [0.25, 4];
 const isSpeed = (v) => typeof v === 'number' && v >= SPEED[0] && v <= SPEED[1];
 
@@ -79,28 +82,31 @@ export function checkConfig(c, where) {
     if (!isObject(c.lexicon)) bad(`"lexicon" maps display text to spoken text, like { "APP-412": "A P P four twelve" } (got ${show(c.lexicon)})`);
     for (const [k, v] of Object.entries(c.lexicon)) if (!k.trim() || typeof v !== 'string') bad(`lexicon entries are non-empty text → text (got ${show(k)}: ${show(v)})`);
   }
+  if (c.pronounce !== undefined) {
+    if (!isObject(c.pronounce)) bad(`"pronounce" maps a word to misaki phonemes, like { "Kokoro": "kˈOkəɹO" } (got ${show(c.pronounce)})`);
+    for (const [k, v] of Object.entries(c.pronounce)) {
+      if (!/^\S+$/.test(k)) bad(`a pronounced word is one word with no spaces (got ${show(k)})`);
+      if (typeof v !== 'string' || !/^\/?[^/()[\]\n]+\/?$/.test(v.trim())) bad(`pronounce.${k} is misaki phonemes, like "kˈOkəɹO" (got ${show(v)})`);
+    }
+  }
   if (c.brand !== undefined && !isObject(c.brand)) bad(`"brand" is an object like { "name": "Acme" } (got ${show(c.brand)})`);
   if (c.voice !== undefined) {
     const v = c.voice;
-    if (!isObject(v)) bad(`"voice" is an object like { "voice": "en_female_narrator" } (got ${show(v)})`);
-    const clone = isObject(v.voice) && typeof v.voice.audio === 'string' && typeof v.voice.text === 'string';
-    if (v.voice !== undefined && typeof v.voice !== 'string' && !clone) bad(`voice.voice is a voice name, an .npz path, or { "audio": "ref.wav", "text": "transcript" } (got ${show(v.voice)})`);
+    if (!isObject(v)) bad(`"voice" is an object like { "voice": "af_heart" } (got ${show(v)})`);
+    if (v.voice !== undefined && typeof v.voice !== 'string') bad(`voice.voice is a Kokoro voice name, like "af_heart" (got ${show(v.voice)})`);
     if (v.speed !== undefined && !isSpeed(v.speed)) bad(`voice.speed is a number from ${SPEED[0]} to ${SPEED[1]} (got ${show(v.speed)})`);
-    if (v.seed !== undefined && !(Number.isInteger(v.seed) && v.seed >= 0)) bad(`voice.seed is a whole number (got ${show(v.seed)})`);
-    if (v.steps !== undefined && !(Number.isInteger(v.steps) && v.steps >= 1 && v.steps <= MAX_TTS_STEPS)) bad(`voice.steps is a whole number from 1 to ${MAX_TTS_STEPS} (got ${show(v.steps)})`);
+    for (const k of Object.keys(RETIRED)) if (v[k] !== undefined) bad(`voice.${k} was a Reverb setting: ${RETIRED[k]}`);
   }
   return c;
 }
 
-/** The merged narrator: things that only make sense once the layers are combined. */
-function checkVoice(v, where) {
-  const bad = (msg) => {
-    throw new ConfigError(`${where}: ${msg}`);
-  };
-  if (v.language !== undefined && !REVERB.languages.includes(v.language)) bad(`voice.language is one of ${REVERB.languages.join(', ')} (got ${show(v.language)})`);
-  if (v.variant !== undefined && !REVERB.variants.includes(v.variant)) bad(`voice.variant is one of ${REVERB.variants.join(', ')} (got ${show(v.variant)})`);
-  return v;
-}
+// Reverb's voice settings, which Kokoro has no use for: each says what to do instead.
+const RETIRED = {
+  language: 'narration is English only now, so remove it',
+  seed: 'Kokoro reads the same text the same way every time, so remove it and change the words for a different take',
+  steps: 'remove it',
+  variant: 'remove it',
+};
 
 /** Is this a language tag the browser and the caption splitter understand ("en", "pt-BR")? */
 const isLang = (tag) => {
@@ -140,7 +146,7 @@ export function checkSpec(spec) {
       if (s[k] !== undefined && (typeof s[k] !== 'number' || !(s[k] >= 0 && s[k] <= max))) bad(`${at}: ${k} is a number of seconds from 0 to ${max} (got ${show(s[k])})`);
     }
     if (s.speed !== undefined && !isSpeed(s.speed)) bad(`${at}: speed is a number from ${SPEED[0]} to ${SPEED[1]} (got ${show(s.speed)})`);
-    if (s.seed !== undefined && !Number.isInteger(s.seed)) bad(`${at}: seed is a whole number (got ${show(s.seed)})`);
+    if (s.seed !== undefined) bad(`${at}: seed was a Reverb setting: ${RETIRED.seed}`);
   });
   return spec;
 }
@@ -157,23 +163,17 @@ function checkMachine(m) {
   return checkConfig(m, MACHINE_CONFIG);
 }
 
-/** A voice file (an .npz, or a recording to clone) is relative to the file that set it. */
-function withVoicePath(voice, dir) {
-  const v = voice?.voice;
-  if (!dir || !v) return voice;
-  if (typeof v === 'string' && v.endsWith('.npz') && !path.isAbsolute(v)) return { ...voice, voice: path.resolve(dir, v) };
-  if (isObject(v) && typeof v.audio === 'string' && !path.isAbsolute(v.audio)) return { ...voice, voice: { ...v, audio: path.resolve(dir, v.audio) } };
-  return voice;
-}
+/** Pronunciations, lowest layer first, with any slashes around the phonemes taken off. */
+export const mergePronunciations = (...layers) =>
+  Object.fromEntries(layers.flatMap((l) => Object.entries(l ?? {})).map(([word, ps]) => [word, ps.trim().replace(/^\/|\/$/g, '')]));
 
 /**
- * The machine's narrator (config.json "voice"), checked and with its files resolved, as the build
- * uses it: for tools that run outside a repo, like speak.mjs. Returns { voice, from }.
+ * The machine's narrator and pronunciations (config.json), checked, as the build uses them: for
+ * tools that run outside a repo, like speak.mjs. Returns { voice, from, pronounce }.
  */
 export function machineNarrator() {
-  const merged = mergeVoices([[withVoicePath(checkMachine(machineConfig()).voice, HOME), MACHINE_CONFIG]]);
-  checkVoice(merged.voice, merged.from);
-  return merged;
+  const machine = checkMachine(machineConfig());
+  return { ...mergeVoices([[machine.voice, MACHINE_CONFIG]]), pronounce: mergePronunciations(BUILTIN_PRONUNCIATIONS, machine.pronounce) };
 }
 
 /**
@@ -181,7 +181,7 @@ export function machineNarrator() {
  *   repo: a path inside the repository the walkthrough is about. If it was given explicitly
  *         (--repo) and isn't a git repo, there is no repo: no repo config, no remote. Otherwise it
  *         falls back to specDir's repo, then the current directory's.
- *   spec: the loaded spec object (its theme/brand/voice/lexicon win)
+ *   spec: the loaded spec object (its theme/brand/voice/lexicon/pronounce win)
  *   themeOverride: --theme from the command line
  */
 export function resolveContext({ repo, repoExplicit = false, specDir, spec = {}, themeOverride } = {}) {
@@ -206,11 +206,10 @@ export function resolveContext({ repo, repoExplicit = false, specDir, spec = {},
   const [themeRef, why, base] = pick;
   const theme = loadTheme(themeRef, root, { base });
   const { voice, from: voiceWhy } = mergeVoices([
-    [withVoicePath(machine.voice, HOME), MACHINE_CONFIG],
-    [withVoicePath(repoConfig.voice, repoDir), repoConfigFile],
-    [withVoicePath(spec.voice, specDir), 'the spec'],
+    [machine.voice, MACHINE_CONFIG],
+    [repoConfig.voice, repoConfigFile],
+    [spec.voice, 'the spec'],
   ]);
-  checkVoice(voice, voiceWhy);
   return {
     root,
     remote,
@@ -222,7 +221,8 @@ export function resolveContext({ repo, repoExplicit = false, specDir, spec = {},
     footer: spec.footer ?? repoConfig.footer,
     voice,
     voiceWhy,
-    lexicon: { ...repoConfig.lexicon, ...spec.lexicon },
+    lexicon: { ...machine.lexicon, ...repoConfig.lexicon, ...spec.lexicon },
+    pronounce: mergePronunciations(BUILTIN_PRONUNCIATIONS, machine.pronounce, repoConfig.pronounce, spec.pronounce),
     timing: { ...repoConfig.timing, ...spec.timing },
     motion: spec.motion ?? repoConfig.motion ?? true,
     trustRepoThemes: machine.trustRepoThemes === true,

@@ -1,6 +1,6 @@
 ---
 name: narrated-walkthrough
-description: "Make a narrated video walkthrough (MP4) of a pull request, feature, design or system: slides themed per repo (built-in or your own themes) built from real command output, code and screenshots, with motion (step reveals, typed terminal playback), narrated locally by Reverb-TTS in a preset or your own cloned voice, with chapters and captions. Use when asked to 'make a walkthrough video', 'narrate this PR', 'record a demo of what changed', 'explain this change in a video', 'make a narrated presentation', or when another skill needs a narrated video."
+description: "Make a narrated video walkthrough (MP4) of a pull request, feature, design or system: slides themed per repo (built-in or your own themes) built from real command output, code and screenshots, with motion (step reveals, typed terminal playback), narrated locally by Kokoro, which reads code, file names, flags and versions correctly and takes per-word pronunciations, with chapters and captions. Use when asked to 'make a walkthrough video', 'narrate this PR', 'record a demo of what changed', 'explain this change in a video', 'make a narrated presentation', or when another skill needs a narrated video."
 ---
 
 # Narrated walkthrough
@@ -13,19 +13,18 @@ the captures, and the words.
 installed.
 
 ```
-$SKILL/scripts/setup.sh                                  # once per machine: checks, Playwright, Reverb
+$SKILL/scripts/setup.sh                                  # once per machine: checks, Playwright, Kokoro
 node $SKILL/scripts/build.mjs spec.mjs --check [-- args]  # render + check + print what the voice reads
 node $SKILL/scripts/build.mjs spec.mjs [-- args]          # narrate + build the video
-node $SKILL/scripts/speak.mjs "One line." --voice en_female_narrator,en_male_narrator_1   # audition voices
-node $SKILL/scripts/record-voice.mjs <name>               # record a 5–10 s sample → cloned voice (macOS)
+node $SKILL/scripts/speak.mjs "One line." --voice af_heart,am_michael   # audition voices and readings
 node $SKILL/scripts/theme.mjs show                        # which theme and voice this repo gets, and why
 ```
 
 Start from `examples/tour/spec.mjs` (self-contained, uses most components). `references/spec.md`
-is the full spec and component reference; `references/voice.md` covers recording and tuning
-voices, and `references/themes.md` covers repo themes and writing your own.
+is the full spec and component reference; `references/voice.md` covers voices, pronunciations
+and how text becomes speech, and `references/themes.md` covers repo themes and writing your own.
 `node --test $SKILL/tests/*.test.mjs` runs the tests (the build tests need setup.sh's Playwright,
-and the full-build tests its Reverb too).
+and Kokoro).
 
 ## Workflow
 
@@ -45,12 +44,12 @@ and the full-build tests its Reverb too).
    panels, lines too long, titles over 2 lines, captions covering text, missing images, steps that
    don't match the narration. Then **open `out/contact-sheet.png`** and look at it, and open any
    slide whose thumbnail looks dense. The check catches geometry, not taste.
-5. **Read what the voice will say** (printed by `--check`). Fix anything that would be read
-   wrong (see Narration). Use `--only 3,4` (or `4-6`) to iterate on a few slides; it writes to `out/only-3-4/`, so the full
+5. **Read what the voice will say** (printed by `--check`), and the words Kokoro has to guess
+   (also printed). Fix anything that would be read wrong (see Narration). Use `--only 3,4` (or `4-6`) to iterate on a few slides; it writes to `out/only-3-4/`, so the full
    build's files stay as they were. A `--check` after a full build leaves the last video in place
    and says it's older than the slides.
 6. **Build**, then verify: read `report.json` problems (words-per-second outliers mean a garbled or
-   truncated take: change that slide's `seed` and rebuild), listen to at least the first slide and
+   truncated take: rephrase that step and rebuild), listen to at least the first slide and
    any flagged step (`afplay out/audio/03-1.wav`), and check the duration is sensible. Check the
    motion by tiling frames from a slide's first seconds:
    `ffmpeg -ss <start> -t 2 -i out/<name>.mp4 -vf fps=6,scale=480:-1,tile=4x3 -frames:v 1 sheet.png`
@@ -66,14 +65,22 @@ and the full-build tests its Reverb too).
   and where to look ("On the left is real output from the validator…").
 - **Split narration into steps** (`say: [...]`) whenever a slide has parts. Each step reveals its
   parts and gets its own pause. A step per bullet, per panel, or per idea.
-- Reverb normalises numbers, dates, money, units, URLs and `#92` by itself ("pull request number
-  ninety-two"). Write those naturally.
-- It does **not** handle code: file names, paths, flags, `snake_case`, `camelCase`, `a:b`
-  tokens, unit-suffixed numbers like `1.4s`. The lint flags these. Either rephrase ("the release
-  checklist") or map them in `spec.lexicon` so the slide text can stay exact:
-  `lexicon: { 'APP-412': 'A P P four twelve', 'cache:warm': 'cache warm' }`.
-  Spell acronyms the team spells (`'APP': 'A P P'`); leave ones said as words (JSON, CI, KV).
-- Reverb has no pause or emphasis markup of its own. Commas and full stops shape the rhythm; steps
+- Write technical text as it is. Numbers, dates, money, units, URLs and `#92` are said for you
+  ("number ninety-two"), and so is code: `package.json` is "package dot json", `src/lib` "source
+  slash lib", `--dry-run` "dash dash dry run", `v2.3.1` "version two point three point one",
+  `parse_say` and `makeLexicon` come apart into words, `16px` is "sixteen pixels". Words like
+  "read", "live" and "record" are said by their part of speech ("I read it yesterday" is "red").
+- Kokoro spells unknown capitals letter by letter (API, CLI, GPU are right) and guesses other
+  unknown words. `--check` lists every guess; listen to them. Fix a wrong one with a
+  pronunciation, in misaki's phonemes, for the repo (`.walkthrough/config.json`) or the spec:
+  `pronounce: { Zorblax: 'zˈɔɹblæks' }`. Many developer terms are built in (JSON, YAML, Vite,
+  kubectl, Postgres, ESLint, stdin…: `scripts/lib/pronunciations.json`). Start from the guess
+  (`speak.mjs "Zorblax ships today."` prints it), edit the phonemes, and listen with the inline
+  form, which also works for one occurrence: `[Zorblax](/zˈɔɹblæks/)` (captions show the word).
+- To say something else than the slide shows, map it in `spec.lexicon`, so the slide text can stay
+  exact: `lexicon: { 'APP-412': 'A P P four twelve' }`. Spell acronyms the team spells
+  (`'APP': 'A P P'`); leave ones said as words (JSON, CI, KV).
+- Kokoro has no pause or emphasis markup of its own. Commas and full stops shape the rhythm; steps
   add real pauses (`timing: { lead, gap, hold }` globally, or `gap`/`hold` per slide). For pauses
   and delivery inside a step, use cues (next section). A slide's `speed` multiplies the voice's
   speed (0.95 = a touch slower for a dense slide); use it sparingly.
@@ -81,29 +88,24 @@ and the full-build tests its Reverb too).
 
 ## Delivery and personality
 
-Reverb can't be told to emote; it copies the delivery of its reference recording. So expression
-comes from **style voices**: extra recordings of the same speaker in a different register,
-switched in mid-line with cues. Cues never appear in captions.
+Kokoro can't be told to emote, so delivery comes from timing: pauses, and a change of pace for an
+aside, switched in mid-line with cues. Cues never appear in captions.
 
 | cue | effect |
 | --- | --- |
 | `[beat]` | 0.55 s pause, the setup-then-punchline gap |
 | `[pause 1.2]` | a pause of n seconds |
-| `[dry]` | what follows is read by `<voice>-dry` (deadpan) |
-| `[up]` | what follows is read by `<voice>-up` (genuinely pleased) |
+| `[dry]` | what follows is read a touch slower (deadpan) |
+| `[up]` | what follows is read a touch quicker (genuinely pleased) |
 | `[plain]` | back to the normal voice, after a 0.3 s pause so the aside lands |
-| `[voice NAME]` | what follows is read by another voice, a preset or a recorded one (e.g. a sample of a preset); ends like a style |
+| `[voice NAME]` | what follows is read by another Kokoro voice (e.g. a sample of it); ends like a style |
+| `[play FILE]` | plays an audio file (relative to the spec) at that point, e.g. a recording to compare |
 
 Anything else in square brackets is read as written (and the lint flags it), so a typo like `[dyr]`
 shows up in the check instead of vanishing.
 
-A speaker recorded as `alex` can add `alex-dry` and `alex-up` (recording them:
-`references/voice.md`). Each style keeps the voice's pace. A missing style falls back to the plain
-voice.
-
 **The narrator is plain-spoken, confident, warm, with occasional dry wit.** Write the way you'd
-present to colleagues you like. If the narration uses someone's cloned voice, write it as they'd
-say it, and let them hear the result before it goes out.
+present to colleagues you like.
 
 - **Dry wit: understatement, not jokes.** Deadpan observations about software, situations, or the
   narrator: "Of course they do." "I checked twice." "Three mistakes in one profile. It's
@@ -125,19 +127,19 @@ say it, and let them hear the result before it goes out.
 
 ## Voice
 
-Engine: Reverb-TTS (Software Mansion Labs), running locally (tested on Apple Silicon, via PyTorch
-MPS, about 8× real time). Narration never leaves the machine. Reverb's weights are licensed CC BY-NC 4.0
-(non-commercial), and that covers making the narration at all, not just publishing it: check that
-your use qualifies (work for a business may not) before you use this skill for it.
+Engine: Kokoro-82M (hexgrad, Apache-2.0 weights), running locally on the CPU (about 8× real
+time on an M1 Max). Narration never leaves the machine. Text goes through the technical rules
+(`scripts/lib/speakable.mjs`), Verbalis (numbers, dates, units) and misaki (pronunciation, with an
+espeak-ng fallback for unknown words) before Kokoro speaks it. English only.
 
-**Default voice: the `en_female_narrator` preset.** To narrate in your own voice, record one with
-`record-voice.mjs <name>` (with the speaker's consent) and make it the machine default in
-`~/.local/share/narrated-walkthrough/config.json`: `{ "voice": { "voice": "<name>" } }`. A repo
+**Default voice: `af_heart`.** `speak.mjs --list` shows the English voices (`af_`/`am_` American,
+`bf_`/`bm_` British). Make one the machine default in
+`~/.local/share/narrated-walkthrough/config.json`: `{ "voice": { "voice": "am_michael" } }`. A repo
 config's or a spec's `voice` overrides it, and `theme.mjs show` prints the voice in effect and
 why. The build checks every voice before rendering and stops on one that doesn't exist.
-Recording, styles, speeds, presets and the take cache: `references/voice.md`.
+Voices, pronunciations, speed and the take cache: `references/voice.md`.
 
-- For a different take of one slide, set `seed` on that slide.
+- Kokoro gives the same take for the same text every time; to change a take, change the words.
 
 ## Themes
 

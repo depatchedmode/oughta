@@ -1,7 +1,7 @@
 // node --test tests/*.test.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -134,6 +134,14 @@ test('config values are checked where they enter, naming the file', () => {
     [{ lexicon: 'abc' }, /"lexicon" maps/],
     [{ voice: { speed: '0.9' } }, /voice\.speed/],
     [{ voice: { voice: 3 } }, /voice\.voice/],
+    [{ voice: { voice: { audio: 'r.wav', text: 't' } } }, /voice\.voice is a Kokoro voice name/],
+    [{ pronounce: ['x'] }, /"pronounce" maps a word to misaki phonemes/],
+    [{ pronounce: { 'two words': 'tˈu' } }, /one word with no spaces/],
+    [{ pronounce: { Kokoro: 'k)O' } }, /pronounce\.Kokoro is misaki phonemes/],
+    // Reverb's settings say what replaced them, rather than being silently ignored.
+    [{ voice: { voice: 'af_heart', language: 'de' } }, /voice\.language was a Reverb setting: narration is English only/],
+    [{ voice: { seed: 7 } }, /voice\.seed was a Reverb setting: .*change the words/],
+    [{ voice: { steps: 8 } }, /voice\.steps was a Reverb setting/],
   ];
   for (const [config, re] of bad) {
     const dir = tmpRepo({ 'config.json': config });
@@ -142,8 +150,7 @@ test('config values are checked where they enter, naming the file', () => {
   assert.throws(() => checkConfig({ timing: { lead: -1 } }, 'the spec'), /^Error: the spec: timing\.lead/);
   // A repo's config can't ask for hours of still frames or an engine that never finishes.
   assert.throws(() => checkConfig({ timing: { hold: 100000 } }, 'x'), /timing\.hold is a number of seconds from 0 to 30/);
-  assert.throws(() => checkConfig({ voice: { steps: 1e6 } }, 'x'), /voice\.steps is a whole number from 1 to 200/);
-  assert.doesNotThrow(() => checkConfig({ timing: { lead: 0 }, motion: false, footer: false, lexicon: { a: 'b' }, voice: { voice: { audio: 'r.wav', text: 't' }, speed: 0.9, seed: 3 } }, 'x'));
+  assert.doesNotThrow(() => checkConfig({ timing: { lead: 0 }, motion: false, footer: false, lexicon: { a: 'b' }, pronounce: { Kokoro: '/kˈOkəɹO/' }, voice: { voice: 'am_michael', speed: 0.9 } }, 'x'));
 });
 
 test("token names and values can't reach past their own declaration", () => {
@@ -170,65 +177,20 @@ test('a spec is checked slide by slide before anything runs', () => {
     [{ slides: [{ hold: 100000 }] }, /hold is a number of seconds from 0 to 30/],
     [{ slides: [{ silent: 7200 }] }, /silent is a number of seconds from 0 to 600/],
     [{ slides: [{ speed: 0 }] }, /speed is a number from 0.25 to 4/],
+    [{ slides: [{ seed: 3 }] }, /slide 1: seed was a Reverb setting/],
     [{ name: 'PR 92 / sync', slides: [{}] }, /name is letters, digits/],
     [{ name: '../x', slides: [{}] }, /name is letters, digits/],
     [{ name: 92, slides: [{}] }, /name is letters, digits/],
     [{ repo: ['..'], slides: [{}] }, /repo is text/],
     [{ title: { en: 'x' }, slides: [{}] }, /title is text/],
-    [{ slides: [{ seed: 1.5 }] }, /seed is a whole number/],
   ];
   for (const [spec, re] of bad) assert.throws(() => checkSpec(spec), re, JSON.stringify(spec));
 });
 
-test('voice settings are checked, after merging the layers', () => {
-  const dir = tmpRepo({});
-  const ctx = (voice) => resolveContext({ repo: dir, repoExplicit: true, specDir: '/specs', spec: { voice } });
-  assert.throws(() => ctx({ language: 'english' }), /voice\.language is one of de, en/);
-  assert.throws(() => ctx({ variant: 'int3' }), /voice\.variant/);
-  assert.throws(() => ctx({ steps: 0 }), /voice\.steps/);
-});
-
-test('voice files are relative to the file that set them', () => {
-  const dir = tmpRepo({ 'config.json': { voice: { voice: { audio: 'narrator.wav', text: 'Hi.' } } } });
-  const repoVoice = resolveContext({ repo: dir, repoExplicit: true }).voice.voice;
-  assert.equal(repoVoice.audio, path.join(realpathSync(dir), '.walkthrough/narrator.wav'));
-  assert.equal(resolveContext({ repo: dir, repoExplicit: true, specDir: '/specs', spec: { voice: { voice: 'v.npz' } } }).voice.voice, '/specs/v.npz');
-  assert.equal(resolveContext({ repo: dir, repoExplicit: true, specDir: '/specs', spec: { voice: { voice: 'en_male_narrator_1' } } }).voice.voice, 'en_male_narrator_1', 'names stay names');
-});
-
-test('a recorded voice narrates in the language it was recorded in, unless a config says otherwise', async () => {
-  const { resolveVoice } = await import('../scripts/lib/tts.mjs');
-  const voices = path.join(tmp, 'home/voices');
-  mkdirSync(voices, { recursive: true });
-  writeFileSync(path.join(voices, 'anna.npz'), '');
-  writeFileSync(path.join(voices, 'anna.json'), JSON.stringify({ language: 'de', speed: 0.8 }));
-  try {
-    const v = resolveVoice({ voice: 'anna' });
-    assert.equal(v.language, 'de');
-    assert.equal(v.speed, 0.8);
-    assert.equal(resolveVoice({ voice: 'anna', language: 'fr' }).language, 'fr');
-    assert.equal(resolveVoice({ voice: 'en_female_narrator' }).language, 'en');
-  } finally {
-    rmSync(voices, { recursive: true, force: true });
-  }
-});
-
-test("a failed preset listing isn't retried by every build", async () => {
-  const { presetVoices } = await import('../scripts/lib/tts.mjs');
-  // A stand-in Python that counts its calls and fails, as an offline listing does.
-  const bin = path.join(tmp, 'home/venv/bin');
-  const calls = path.join(tmp, 'python-calls');
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(path.join(bin, 'python'), `#!/bin/sh\necho x >> '${calls}'\nexit 1\n`);
-  chmodSync(path.join(bin, 'python'), 0o755);
-  try {
-    assert.equal(presetVoices(), null);
-    assert.equal(presetVoices(), null);
-    assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 1, 'tried once, then backed off');
-    presetVoices({ refresh: true });
-    assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 2, 'refresh still tries');
-  } finally {
-    rmSync(path.join(tmp, 'home/venv'), { recursive: true, force: true });
-    rmSync(path.join(tmp, 'home/presets.json'), { force: true });
-  }
+test('pronunciations merge over the built-in list: machine < repo < spec, slashes optional', () => {
+  const dir = tmpRepo({ 'config.json': { pronounce: { Kokoro: '/kəkˈɔɹO/', Acme: 'ˈækmi' } } });
+  const { pronounce } = resolveContext({ repo: dir, repoExplicit: true, spec: { pronounce: { Acme: 'ˈAkmi' } } });
+  assert.equal(pronounce.JSON, 'ʤˈAsən', 'built in');
+  assert.equal(pronounce.Kokoro, 'kəkˈɔɹO', 'the repo replaces a built-in one, without its slashes');
+  assert.equal(pronounce.Acme, 'ˈAkmi', 'the spec wins');
 });
