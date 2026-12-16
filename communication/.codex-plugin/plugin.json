@@ -1,6 +1,6 @@
 {
   "name": "communication",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Make narrated video walkthroughs of pull requests, features and systems from real command output, narrated locally.",
   "author": {
     "name": "depatchedmode"
