@@ -390,6 +390,20 @@ test('content that runs off a title slide is an error', opts, () => {
   assert.match(r.stdout, /into the footer/);
 });
 
+test('wrapped panels keep the start of highlighted lines, and text pushed off a panel\'s left edge is an error', opts, () => {
+  // Half a slide wide, so the highlighted lines wrap and keep their hanging indent.
+  const lines = "['The live demo runs where the docs live.', 'Version v two point three one fixes number ninety-two and cuts startup to two hundred milliseconds.', 'Pass - dry-run to the deploy script before you touch rustc or esbuild.'].join('\\n')";
+  const ok = spec('wrap-hl', `{ title: 't', slides: [{ title: 'Wrapped and highlighted', body: c.split(c.term(${lines}, { wrap: true, highlight: [2, 3] }), c.bullets(['One', 'Two'])), say: 'Hi.' }] }`);
+  const r = build([ok, '--check', '--theme', 'paper', '--out', path.join(tmp, 'wrap-hl')]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /left edge/);
+  // A theme or spec rule that pulls text left of the panel: hidden, so caught.
+  const bad = spec('past-left', `{ title: 't', css: '.panel pre .line { text-indent: -40px; }', slides: [{ title: 'Pulled left', body: c.term('one line of output'), say: 'Hi.' }] }`);
+  const r2 = build([bad, '--check', '--theme', 'paper', '--out', path.join(tmp, 'past-left')]);
+  assert.equal(r2.status, 1, r2.stdout + r2.stderr);
+  assert.match(r2.stdout, /ERROR slide 1: panel line starts past the panel's left edge, so its start is hidden: "one line of output"/);
+});
+
 test('html/ keeps each slide as checked: fitted panels and the footer contrast mark', opts, () => {
   const html = readFileSync(path.join(tmp, 'trusted/html/slide-02.html'), 'utf8');
   assert.match(html, /class="[^"]*\bon-(dark|light)\b/);

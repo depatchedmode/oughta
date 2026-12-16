@@ -162,6 +162,8 @@ ul.bullets li::before {
   background: linear-gradient(var(--line-highlight), var(--line-highlight)) no-repeat; background-size: 100% 100%;
   box-shadow: inset 4px 0 0 var(--accent); margin: 0 -26px; padding: 0 26px;
 }
+/* A highlighted wrapped line keeps its hanging indent inside the highlight's padding (the pre's 26px). */
+.panel pre.wrap .line.hl { padding-left: calc(26px + 3ch); }
 .panel pre .caret { color: var(--accent); }
 .panel pre .line.dim { opacity: .45; }
 .panel pre .prompt { color: var(--accent); }

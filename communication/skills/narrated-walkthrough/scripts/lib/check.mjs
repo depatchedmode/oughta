@@ -78,8 +78,23 @@ export function fitAndCheck() {
     if (r.bottom > floor + 1) errors.push(`${what} runs ${Math.round(r.bottom - floor)}px ${foot ? 'into the footer' : 'off the bottom of the slide'}; cut content or split the slide`);
     if (r.left < -1 || r.right > innerWidth + 1) errors.push(`${what} runs off the side of the slide; shorten it`);
   }
+  // Text pushed past a box's left edge (a negative indent, say) is clipped too, but scrollWidth only
+  // counts overflow to the right, so measure where the text itself sits.
+  const pastLeft = (box) => {
+    const edge = box.getBoundingClientRect().left + box.clientLeft;
+    const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (!n.textContent.trim()) continue;
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects()) if (r.width && r.left < edge - 1) return (n.parentElement.closest('.line') ?? n.parentElement).textContent.trim();
+    }
+    return null;
+  };
   for (const pre of document.querySelectorAll('.panel pre')) {
     const atMin = pre.dataset.fit !== undefined ? ' even at the minimum size' : '';
+    const cut = pastLeft(pre);
+    if (cut) errors.push(`panel line starts past the panel's left edge, so its start is hidden: "${cut.slice(0, 90)}${cut.length > 90 ? '…' : ''}"; check the theme's padding and text-indent for panel lines`);
     if (wide(pre)) {
       const longest = pre.innerText.split('\n').reduce((a, b) => (b.length > a.length ? b : a), '');
       errors.push(`panel line too long${atMin}: "${longest.slice(0, 90)}${longest.length > 90 ? '…' : ''}"; break or trim the line`);
