@@ -16,10 +16,11 @@ export default ({ capture, arg, specDir, term, code, bullets, split, c }) => {
     repo: arg('--repo'),                 // which repo this is about (for its theme and config); optional
     brand: { name: 'Acme', meta: [['PR', '#123'], ['TICKET', 'APP-42']] },  // for themes whose decor draws a brand strip
     motion: true,                        // build-ins, step reveals, typed terminals, exits
-    voice: { voice: 'en_male_narrator_1' },  // usually omit: the machine or repo default applies
+    voice: { voice: 'am_michael' },      // usually omit: the machine or repo default applies
     lexicon: { 'PR-123': 'P R one twenty-three' },   // display text → spoken text, whole tokens
+    pronounce: { Zorblax: 'zˈɔɹblæks' },  // word → misaki phonemes (references/voice.md)
     timing: { lead: 0.35, gap: 0.45, hold: 0.9 },    // seconds (up to 30): before a slide, between steps, after
-    lang: 'en',                          // the slides' language (quotes, hyphenation, caption sentences); default: the voice's
+    lang: 'en',                          // the slides' language (quotes, hyphenation, caption sentences); default 'en'
     css: '',                             // extra CSS, last resort
     slides: [ /* ... */ ],
   };
@@ -33,12 +34,12 @@ export default ({ capture, arg, specDir, term, code, bullets, split, c }) => {
 | `kicker` | e.g. `'PR #92'`: the line under the title on title and section slides (any theme); not shown elsewhere unless the theme sets `kickerStyle: "plain"` |
 | `title` | the claim, ≤ 2 lines at 58 px (about 110 characters) |
 | `body` | HTML, normally built from components |
-| `say` | narration: a string, or an array with one entry per step; may contain cues `[beat]`, `[pause n]`, `[dry]`, `[up]`, `[voice NAME]`, `[plain]` |
+| `say` | narration: a string, or an array with one entry per step; may contain cues `[beat]`, `[pause n]`, `[dry]`, `[up]`, `[voice NAME]`, `[plain]`, `[play FILE]`, and `[word](/phonemes/)` |
 | `layout` | `'default'`, `'title'` (opening slide: large title, the theme's title art if it has any), `'section'` (divider, same idea) |
 | `marquee` | title/section slides: the line under the title (default: the slide's kicker; on themes with `options.marquee`, else the spec title) |
 | `focus` | `true` fades parts from earlier steps |
 | `media` | path to `.mp4`/`.webm`/`.png` shown full frame instead of a slide (one `say` string), relative to the spec; a `screenshot()` from this run, or a file outside the output folder (which every build replaces) |
-| `speed`, `seed` | `speed` (0.25 to 4) multiplies the voice's speed for this slide; `seed` picks a different take |
+| `speed` | 0.25 to 4, multiplies the voice's speed for this slide |
 | `lead`, `gap`, `hold` | timing overrides for this slide (seconds, up to 30) |
 | `silent` | seconds to hold a slide with no narration (up to 600) |
 | `footer` | `false` hides the footer on this slide |
@@ -111,17 +112,16 @@ export default async ({ screenshot, image }) => {
 
 | field | meaning |
 | --- | --- |
-| `voice` | a recorded voice name like `alex`, a Reverb preset, an `.npz` path, or `{ audio, text }` to clone |
-| `language` | `en`, `de`, `fr`, `es`, `it`, `pl` or `pt` |
-| `speed`, `seed` | pace (1 is the voice's own), and which take |
-| `variant` | `int8` (default), `fp16`, `fp32` or `int4` |
-| `steps` | sampler steps, default 8 |
+| `voice` | one of Kokoro's English voices, like `af_heart` (the default) or `am_michael`; `speak.mjs --list` |
+| `speed` | pace, 1 is the voice's own |
 
-Voice files (`.npz`, a clone's `audio`) are relative to the spec. Settings are checked before
-anything runs: an unknown language or variant stops the build.
+Pronunciations are a separate key, `pronounce`, beside `voice` and `lexicon` (references/voice.md).
+Settings are checked before anything runs: an unknown voice or a phoneme misaki doesn't know stops
+the build, and so do Reverb's old settings (`language`, `seed`, `steps`, `variant`, and a slide's
+`seed`), each with what to do instead.
 
 Environment: `NARRATED_WALKTHROUGH_HOME` (default `~/.local/share/narrated-walkthrough`) holds the
-Python venv, Playwright, recorded voices, machine themes and `config.json`;
+Python venv, Playwright, machine themes and `config.json`;
 `NARRATED_WALKTHROUGH_VENV` moves just the venv. All of it is defined in `scripts/lib/paths.mjs`.
-Downloads live in their tools' own caches: Reverb's model in `~/.cache/huggingface` (`HF_HOME`
+Downloads live in their tools' own caches: Kokoro's model and voices in `~/.cache/huggingface` (`HF_HOME`
 moves it) and Chromium in Playwright's cache (`PLAYWRIGHT_BROWSERS_PATH` moves it).

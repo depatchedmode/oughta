@@ -4,15 +4,15 @@ Agents load [SKILL.md](SKILL.md); this file is for people.
 
 ## Requirements
 
-Node 18.3 or newer, ffmpeg, and Python 3.10 or newer; `scripts/setup.sh` installs the rest: Playwright
-and Reverb under `~/.local/share/narrated-walkthrough`, with their own caches holding the
-downloads (Reverb's model, about 300 MB, in `~/.cache/huggingface`; Chromium in Playwright's
-browser cache, `~/Library/Caches/ms-playwright` on macOS). Tested on
-macOS with Apple Silicon. Recording your own voice with `scripts/record-voice.mjs` needs macOS;
-elsewhere, pass it an existing recording with `--from`. If Reverb can't be set up (Python too old,
-say), `setup.sh` says what failed; builds need it, so fix that and run it again.
+Node 18.3 or newer, ffmpeg, espeak-ng (`brew install espeak-ng`, or your package manager's), and
+Python 3.10 to 3.12 (Kokoro doesn't install on 3.13 yet); `scripts/setup.sh` installs the rest:
+Playwright, Kokoro and Verbalis under `~/.local/share/narrated-walkthrough`, with their own caches
+holding the downloads (Kokoro's model and voices, about 350 MB, in `~/.cache/huggingface`;
+Chromium in Playwright's browser cache, `~/Library/Caches/ms-playwright` on macOS). Tested on
+macOS with Apple Silicon. If Kokoro can't be set up, `setup.sh` says what failed; builds need it,
+so fix that and run it again.
 
-`node --test tests/*.test.mjs` runs the tests: narration, voices, themes, and check builds against
+`node --test tests/*.test.mjs` runs the tests: narration, the technical reading rules, themes, and check builds against
 a fixture theme (those need Playwright from `setup.sh`, and skip without it). The example tour,
 `examples/tour/spec.mjs`, doubles as a smoke test:
 `node scripts/build.mjs examples/tour/spec.mjs --check --out "$(mktemp -d)/tour"`.
@@ -22,9 +22,11 @@ a fixture theme (those need Playwright from `setup.sh`, and skip without it). Th
 - The skill grew out of the video step of `ux-auto-improve` in Dennison Bertram's
   [developer-skill-pack](https://github.com/dennisonbertram/developer-skill-pack) (MIT).
   `scripts/annotate.mjs` comes from there; its notice is at the top of the file.
-- Narration runs on [Reverb-TTS](https://github.com/software-mansion-labs/Reverb-TTS) by Software
-  Mansion Labs, which `scripts/setup.sh` installs. Its code is Apache-2.0, but its model weights
-  are CC BY-NC 4.0, so check that your use is non-commercial.
+- Narration runs on [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0) and its
+  phonemizer [misaki](https://github.com/hexgrad/misaki) (Apache-2.0), with numbers and dates
+  written out by [Verbalis](https://github.com/software-mansion-labs/Verbalis) (MIT), all installed by
+  `scripts/setup.sh`. misaki falls back to [espeak-ng](https://github.com/espeak-ng/espeak-ng)
+  (GPL-3.0), installed separately and run as a library, for words in none of its dictionaries.
 - The endless theme uses DM Sans and DM Mono, under the SIL Open Font License (licence files in
   `themes/endless/fonts/`).
 
