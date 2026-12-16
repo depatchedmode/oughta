@@ -1,7 +1,7 @@
 // node --test tests/*.test.mjs
 // Runs build.mjs --check and theme.mjs against a fixture theme in a throwaway home, then drives the
-// motion code on the slides it rendered. Needs Playwright (setup.sh); skipped without it. Uses this
-// machine's Reverb install, if any, only to check voice names.
+// motion code on the slides it rendered. Needs Playwright and Kokoro (setup.sh): a check reads the
+// narration through Kokoro's text steps, so these are skipped without them.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -13,14 +13,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { annotate } from '../scripts/annotate.mjs';
 import * as components from '../scripts/lib/components.mjs';
 import { chromium, launch } from '../scripts/lib/browser.mjs';
-import { HOME, NODE_DIR, SKILL, VENV } from '../scripts/lib/paths.mjs';
-import { reverbInstalled } from '../scripts/lib/tts.mjs';
+import { NODE_DIR, SKILL, VENV } from '../scripts/lib/paths.mjs';
+import { kokoroInstalled } from '../scripts/lib/tts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const BUILD = path.join(here, '../scripts/build.mjs');
 const THEME = path.join(here, '../scripts/theme.mjs');
 const hasPlaywright = existsSync(path.join(NODE_DIR, 'node_modules/playwright'));
-const opts = { skip: !hasPlaywright && "Playwright isn't installed (run setup.sh)" };
+const opts = { skip: (!hasPlaywright && "Playwright isn't installed (run setup.sh)") || (!kokoroInstalled() && "Kokoro isn't installed (run setup.sh)") };
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'nw-build-test-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -29,7 +29,6 @@ const repo = path.join(tmp, 'repo');
 if (hasPlaywright) {
   mkdirSync(home);
   symlinkSync(NODE_DIR, path.join(home, 'node'));
-  if (existsSync(path.join(HOME, 'presets.json'))) cpSync(path.join(HOME, 'presets.json'), path.join(home, 'presets.json'));
   cpSync(path.join(here, 'fixtures/repo'), repo, { recursive: true });
   spawnSync('git', ['init', '-q', repo]);
 }
@@ -55,7 +54,7 @@ function spec(name, body) {
 const deck = spec(
   'deck',
   `{ title: 'Test deck', slides: [
-    { layout: 'title', kicker: 'PR #1', title: 'A title slide', say: 'Hello. [beat] [voice en_female_narrator] A sample. [plain] Back.' },
+    { layout: 'title', kicker: 'PR #1', title: 'A title slide', say: 'Hello. [beat] [voice am_michael] A sample. [plain] Back.' },
     { title: 'A content slide', focus: true, body: c.bullets(['One', 'Two'], { reveal: 1 }) + c.mark('ringed', 'A mark', { below: true }), say: ['First.', 'Second.'] },
   ] }`,
 );
@@ -224,26 +223,22 @@ test('--only builds into its own folder, and a full build of the same folder sti
   assert.ok(existsSync(path.join(out, 'only-1-2/slides/slide-01.png')), 'the folder is named by sorted ranges');
 });
 
-test('voice paths and clones pass the voice check; unknown names stop the build', opts, () => {
-  const npz = path.join(tmp, 'alex.npz');
-  const ref = path.join(tmp, 'ref.wav');
-  writeFileSync(npz, '');
-  writeFileSync(ref, '');
-  for (const [i, voice] of [JSON.stringify(npz), `{ audio: ${JSON.stringify(ref)}, text: 'hi' }`].entries()) {
-    const file = spec(`voice${i}`, `{ title: 't', voice: { voice: ${voice} }, slides: [{ title: 'One', say: 'Hello.' }] }`);
-    const r = build([file, '--check', '--out', path.join(tmp, `voice${i}`)]);
-    assert.equal(r.status, 0, voice + r.stdout + r.stderr);
+test("voices that aren't Kokoro's English voices stop the build, --force or not", opts, () => {
+  for (const [name, voice, why] of [['typo', 'af_hert', /isn't one of Kokoro's English voices/], ['lang', 'jf_alpha', /another language/], ['reverb', 'en_female_narrator', /isn't one of Kokoro's English voices \(Reverb's presets/]]) {
+    const file = spec(name, `{ title: 't', slides: [{ title: 'One', say: 'Hi. [voice ${voice}] typo.' }] }`);
+    const r = build([file, '--check', '--force', '--out', path.join(tmp, name)]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, new RegExp(`ERROR spec: voice "${voice}": .*${why.source}`));
+    assert.ok(!existsSync(path.join(tmp, `${name}/slides/slide-01.png`)), 'stopped before rendering');
   }
-  const gone = spec('gone', `{ title: 't', voice: { voice: ${JSON.stringify(path.join(tmp, 'gone.npz'))} }, slides: [{ title: 'One', say: 'Hello.' }] }`);
-  const missing = build([gone, '--check', '--force', '--out', path.join(tmp, 'gone')]);
-  assert.equal(missing.status, 1, '--force does not get past a missing voice');
-  assert.match(missing.stderr, /no such file/);
-  if (!existsSync(path.join(home, 'presets.json'))) return; // no preset list here to check names against
-  const bad = spec('bad', `{ title: 't', slides: [{ title: 'One', say: 'Hi. [voice en_femal_narator] typo.' }] }`);
-  const r = build([bad, '--check', '--out', path.join(tmp, 'bad')]);
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /ERROR spec: voice "en_femal_narator"/);
-  assert.ok(!existsSync(path.join(tmp, 'bad/slides/slide-01.png')), 'stopped before rendering');
+});
+
+test('--check shows what Kokoro will read, and the words it would have to guess', opts, () => {
+  const file = spec('reads', `{ title: 't', pronounce: { Zorblax: 'zˈɔɹblæks' }, slides: [{ title: 'One', say: 'Open package.json in Node.js with --dry-run. Zorblax and Quuxle [dry] agree. Here’s what’s narrated.' }] }`);
+  const r = build([file, '--check', '--out', path.join(tmp, 'reads')]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /1\.1 {2}Open package dot json in Node\.js with dash dash dry run\. Zorblax and Quuxle \(dry\) agree\. Here.s what.s narrated\./);
+  assert.match(r.stdout, /Kokoro guesses how to say 1 word.*\n {2}Quuxle \//, 'a pronounced word, a contraction or a stem misaki knows is not a guess');
 });
 
 test("theme.mjs new scaffolds every token the parent exposes, as written", opts, () => {
@@ -342,8 +337,8 @@ test('a spec can screenshot a live page, with a ring and caption, while slides s
   assert.match(r.stderr, /slides render offline, so images must be files/);
 });
 
-// Full builds narrate with Reverb's default preset: narration, timing, captions, chapters and the report.
-const full = { skip: opts.skip || (!reverbInstalled() && "Reverb isn't installed (run setup.sh)") };
+// Full builds narrate with Kokoro's default voice: narration, timing, captions, chapters and the report.
+const full = opts;
 test('a full build: captions follow pauses, pause-only steps keep their pause, chapters per slide', full, () => {
   const out = path.join(tmp, 'full');
   const slides = `[
@@ -376,7 +371,7 @@ test('a full build: captions follow pauses, pause-only steps keep their pause, c
   assert.ok(existsSync(path.join(out, 'second.mp4')));
 
   // A build that stops at a check that needs no rendering leaves the last good output alone.
-  const broken = spec('full-c', `{ name: 'second', title: 'Full', voice: { voice: ${JSON.stringify(path.join(tmp, 'nobody.npz'))} }, slides: ${slides} }`);
+  const broken = spec('full-c', `{ name: 'second', title: 'Full', voice: { voice: 'nobody' }, slides: ${slides} }`);
   assert.equal(build([broken, '--out', out]).status, 1);
   assert.ok(existsSync(path.join(out, 'second.mp4')) && existsSync(path.join(out, 'slides/slide-01-1.png')), 'video and slides are still there');
 
@@ -506,15 +501,32 @@ test('one build at a time per folder; a lock left by a stopped build is taken ov
 test("speak.mjs previews the machine's narrator, as the build would use it", full, () => {
   const home2 = path.join(tmp, 'speak-home');
   mkdirSync(home2, { recursive: true });
-  if (existsSync(path.join(HOME, 'presets.json'))) cpSync(path.join(HOME, 'presets.json'), path.join(home2, 'presets.json'));
-  writeFileSync(path.join(home2, 'config.json'), JSON.stringify({ voice: { voice: 'en_male_narrator_1' } }));
+  writeFileSync(path.join(home2, 'config.json'), JSON.stringify({ voice: { voice: 'am_michael' } }));
   const out = path.join(tmp, 'speak');
   const r = spawnSync(process.execPath, [path.join(here, '../scripts/speak.mjs'), 'Hello there.', '--out', out], {
     env: { ...process.env, NARRATED_WALKTHROUGH_HOME: home2, NARRATED_WALKTHROUGH_VENV: VENV },
     encoding: 'utf8',
   });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.ok(existsSync(path.join(out, 'en_male_narrator_1-seed7.wav')));
+  assert.ok(existsSync(path.join(out, 'am_michael.wav')));
+  assert.match(r.stdout, /reads as: Hello there\./);
+});
+
+test('[play FILE] plays a recording inside a step, and captions skip it', full, () => {
+  const tone = path.join(tmp, 'tone.wav');
+  spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=10', tone]);
+  const out = path.join(tmp, 'play');
+  const file = spec('play', `{ name: 'play', title: 'Play', motion: false, slides: [{ title: 'One', say: 'Listen to this. [play tone.wav] Then this.' }] }`);
+  const r = build([file, '--out', out]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const step = JSON.parse(readFileSync(path.join(out, 'report.json'), 'utf8')).slides[0].steps[0];
+  assert.ok(step.seconds > 10 + 1.5, `the step holds the recording and the words (${step.seconds}s)`);
+  assert.ok(step.wps > 1.2, `words per second counts only the voice, not the 10 s recording (${step.wps})`);
+  assert.match(readFileSync(path.join(out, 'narration.md'), 'utf8'), /Listen to this\. Then this\./);
+  const missing = spec('play-missing', `{ title: 'P', slides: [{ title: 'One', say: 'Hi. [play gone.wav]' }] }`);
+  const m = build([missing, '--check', '--out', path.join(tmp, 'play-missing')]);
+  assert.equal(m.status, 2);
+  assert.match(m.stderr, /\[play gone\.wav\]: no such file/);
 });
 
 test('the default, with motion: frames, exits and a video whose length matches its steps', full, () => {

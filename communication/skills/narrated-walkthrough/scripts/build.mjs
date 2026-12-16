@@ -27,12 +27,13 @@ import * as components from './lib/components.mjs';
 import { launch } from './lib/browser.mjs';
 import { fitAndCheck, markFootContrast } from './lib/check.mjs';
 import { createCapture, formatLog, head, pick } from './lib/capture.mjs';
-import { lintSpoken, makeLexicon, parseSay, resolveStyles } from './lib/narration.mjs';
+import { lintSpoken, makeLexicon, parseSay } from './lib/narration.mjs';
+import { makePronouncer, speakable } from './lib/speakable.mjs';
 import { checkSpec, resolveContext } from './lib/context.mjs';
 import { ConfigError, SETUP } from './lib/paths.mjs';
 import { screenshotter } from './lib/screenshot.mjs';
 import { planTimeline, rangeLabel } from './lib/timeline.mjs';
-import { checkVoices, isRecorded, prepare, probeSeconds, reverbInstalled, resolveVoice, synthesize } from './lib/tts.mjs';
+import { kokoroInstalled, prepare, probeSeconds, resolveVoice, synthesize, unknownVoices } from './lib/tts.mjs';
 import { assertSafeCss, loadDecor, themeCss } from './lib/theme.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -177,51 +178,53 @@ const timing = { lead: 0.35, gap: 0.45, hold: 0.9, ...context.timing };
 
 // ---- expand slides into steps --------------------------------------------------------------------
 const lexicon = makeLexicon(context.lexicon);
+const pronounce = makePronouncer(context.pronounce);
+const speak = (text) => speakable(text, pronounce);
 const all = spec.slides.map((s, i) => ({ ...s, n: i + 1 }));
 const slides = only ? all.filter((s) => only.includes(s.n)) : all;
 if (only && !slides.length) throw new ConfigError(`--only ${opts0.only} matches no slides (the spec has ${all.length})`);
 const problems = []; // { slide, level: 'error'|'warn', msg }
 const problem = (slide, level, msg) => problems.push({ slide, level, msg });
 
-const narrator = voice.voiceName;
-const missingStyles = new Set();
 for (const s of slides) {
   const says = s.say === undefined ? [] : [].concat(s.say);
   if (!says.length && !s.silent) problem(s.n, 'error', 'no narration: add say (string or array), or silent: seconds');
   s.steps = (says.length ? says : ['']).map((text, i) => {
-    const { display, segments } = parseSay(text, { lexicon });
-    for (const st of resolveStyles(segments, narrator, isRecorded)) missingStyles.add(st);
-    return { i: i + 1, display, segments, spokenInput: segments.map((g) => g.input).join(' ').trim(), speed: s.speed, seed: s.seed };
+    const { display, segments } = parseSay(text, { lexicon, speak });
+    return { i: i + 1, display, segments, speed: s.speed };
   });
 }
-// Styles are recordings of the narrator, so a preset narrator reads [dry] and [up] lines in its plain voice.
-for (const st of missingStyles) {
-  if (isRecorded(narrator)) problem(0, 'warn', `no recorded "${narrator}-${st}" voice, so [${st}] lines use the plain voice (record one with record-voice.mjs)`);
-  else console.log(`note: [${st}] lines use the plain ${narrator} voice (styles need a recorded narrator)`);
-}
+const segmentsOf = (s) => s.steps.flatMap((st) => st.segments);
+const spokenSegments = slides.flatMap(segmentsOf).filter((g) => g.input);
 
-// Every voice the narration uses must exist before anything is rendered.
+// Every voice the narration uses must exist before anything is rendered: no video can be made with
+// one that doesn't, so this stops here, --force or not.
 {
-  const configured = [context.voice.voice ?? voice.voiceName, ...slides.flatMap((s) => s.steps.flatMap((st) => st.segments.map((g) => g.voice)))].filter(Boolean);
-  const { unknown, note } = checkVoices(configured);
-  if (note) console.log(`note: ${note}`);
-  // No video can be made with a voice that doesn't exist, so this stops here, --force or not.
+  const unknown = unknownVoices([voice.voice, ...slides.flatMap(segmentsOf).map((g) => g.voice)].filter(Boolean));
   if (unknown.length) {
-    const lines = unknown.map(({ voice: v, why }) => `ERROR spec: voice "${v}": ${why}; speak.mjs --list shows the voices you have, and record-voice.mjs records one`);
+    const lines = unknown.map(({ voice: v, why }) => `ERROR ${v === voice.voice ? context.voiceWhy : 'spec'}: voice "${v}": ${why}; speak.mjs --list shows them`);
     throw Object.assign(new Error(lines.join('\n')), { exitCode: 1 });
   }
 }
-if (!reverbInstalled()) throw Object.assign(new Error(`Reverb isn't installed. Run: ${SETUP}`), { exitCode: 1 });
-// --check shows what the voice will read; asking now means a voice setting Reverb rejects stops
-// the check, instead of the full build later.
-let readAs;
-if (checkOnly) {
-  try {
-    readAs = prepare(slides.flatMap((s) => s.steps.flatMap((st) => st.segments.map((g) => g.input || ' '))), voice);
-  } catch (e) {
-    throw Object.assign(new Error(`The voice can't read this narration: ${e.message}`), { exitCode: 1 });
+// Audio played with [play FILE]: relative to the spec, and like media, it must exist and can't come
+// from the output folder, which the build replaces.
+for (const s of slides) {
+  for (const g of segmentsOf(s).filter((x) => x.clip)) {
+    g.audio = path.resolve(path.dirname(specFile), g.clip);
+    if (!existsSync(g.audio)) throw new ConfigError(`slide ${s.n}: [play ${g.clip}]: no such file (paths are relative to the spec file)`);
+    if (!path.relative(baseOut, g.audio).startsWith('..')) throw new ConfigError(`slide ${s.n}: [play ${g.clip}] is inside the build's output folder, which every build replaces; keep it beside the spec`);
   }
 }
+if (!kokoroInstalled()) throw Object.assign(new Error(`Kokoro isn't installed. Run: ${SETUP}`), { exitCode: 1 });
+// What the voice will read (after the lexicon, the technical rules and Verbalis), and which words
+// no dictionary knew, so the check can show them before anything is narrated.
+try {
+  prepare(spokenSegments.map((g) => g.input)).forEach((r, k) => Object.assign(spokenSegments[k], { spoken: r.spoken, guessed: r.guessed }));
+} catch (e) {
+  throw Object.assign(new Error(`The voice can't read this narration: ${e.message}`), { exitCode: 1 });
+}
+const guessed = new Map();
+for (const g of spokenSegments) for (const [word, ps] of g.guessed) if (!guessed.has(word)) guessed.set(word, ps);
 // Media files: a missing one would stop the video halfway, so it stops the build now, --force or not.
 // This run's screenshots are still in staging (they replace shots/ with the rest of the output),
 // and nothing else may come from the output folder, which the build replaces.
@@ -238,7 +241,7 @@ for (const s of slides.filter((x) => x.media)) {
 // ---- narration lint: things the voice will read badly ----------------------------------------------
 for (const s of slides) {
   for (const st of s.steps) {
-    for (const { token, what } of lintSpoken(st.spokenInput)) {
+    for (const { token, what } of lintSpoken(st.segments.map((g) => g.spoken ?? '').join(' '))) {
       problem(s.n, 'warn', `step ${st.i}: "${token}" looks like a ${what}; write it for the ear or add it to spec.lexicon`);
     }
   }
@@ -297,7 +300,7 @@ function slideHtml(s) {
     ? ''
     : glueNumbers(`${frame}${art}${hero ? `<div class="hero-box">${kicker}${title}${marquee}</div>` : `${kicker}${title}`}<div class="content">${s.body ?? ''}</div>${foot}`);
   // lang drives quotes, hyphenation and font fallback; the narration language is the slides' language.
-  return `<!doctype html><html lang="${esc(spec.lang ?? voice.language ?? 'en')}" data-theme="${dataTheme}"><head><meta charset="utf-8">${CSP}<style>${css}</style></head><body><div class="slide layout-${layout}${s.focus ? ' focus-past' : ''}">${inner}</div><script>${motionJs}</script></body></html>`;
+  return `<!doctype html><html lang="${esc(spec.lang ?? 'en')}" data-theme="${dataTheme}"><head><meta charset="utf-8">${CSP}<style>${css}</style></head><body><div class="slide layout-${layout}${s.focus ? ' focus-past' : ''}">${inner}</div><script>${motionJs}</script></body></html>`;
 }
 
 const session = await launch();
@@ -403,12 +406,15 @@ const where = (p) => (p.slide ? `slide ${p.slide}` : 'spec');
 for (const p of problems) console.log(`${p.level === 'error' ? 'ERROR' : 'warn '} ${where(p)}: ${p.msg}`);
 console.log(`layout: ${count(errors.length, 'error')}, ${count(problems.length - errors.length, 'warning')}. Contact sheet: ${path.join(out, 'contact-sheet.png')}`);
 
+if (guessed.size) {
+  console.log(`\nKokoro guesses how to say ${count(guessed.size, 'word')} (listen to them; add any it gets wrong to "pronounce"):`);
+  console.log(`  ${[...guessed].map(([w, ps]) => `${w} /${ps}/`).join(', ')}`);
+}
 if (checkOnly) {
-  slides.flatMap((s) => s.steps.flatMap((st) => st.segments)).forEach((g, k) => (g.spoken = readAs[k]));
-  const who = (g) => (g.voice ? `(${g.voice}) ` : g.style ? `(${g.style}?) ` : '');
-  console.log("\nWhat the voice will read (after spec.lexicon and Reverb's own normalisation):");
+  const who = (g) => (g.clip ? `[play ${g.clip}]` : `${g.voice ? `(${g.voice}) ` : g.style ? `(${g.style}) ` : ''}${g.spoken ?? ''}`);
+  console.log('\nWhat the voice will read (after spec.lexicon, the technical rules and Verbalis):');
   for (const s of slides)
-    for (const st of s.steps) console.log(`  ${s.n}.${st.i}  ${st.segments.map((g) => `${who(g)}${g.spoken.trim()}${g.pauseAfter ? ` [${g.pauseAfter}s]` : ''}`).join(' ')}`);
+    for (const st of s.steps) console.log(`  ${s.n}.${st.i}  ${st.segments.map((g) => `${who(g)}${g.pauseAfter ? ` [${g.pauseAfter}s]` : ''}`).join(' ')}`);
   process.exit(errors.length ? 1 : 0);
 }
 if (errors.length && !force) {
@@ -418,11 +424,12 @@ if (errors.length && !force) {
 
 // ---- narrate ---------------------------------------------------------------------------------------
 // One job per spoken segment; each take is copied back onto the segment it reads.
-const jobs = slides.flatMap((s) => s.steps.flatMap((st) => st.segments.filter((g) => g.input).map((g) => ({ seg: g, text: g.input, voice: g.voice, speed: st.speed, seed: st.seed }))));
+const jobs = slides.flatMap((s) => s.steps.flatMap((st) => st.segments.filter((g) => g.input).map((g) => ({ seg: g, text: g.input, voice: g.voice, speed: (st.speed ?? 1) * (g.speed ?? 1) }))));
 console.log(`\nnarrating ${count(jobs.length, 'segment')} with ${voice.voiceName}`);
 // One cache for the spec's output folder, shared by --only runs, so a full build reuses their takes.
 synthesize(jobs, context.voice, path.join(baseOut, '.tts-cache'));
 for (const { seg, audio, seconds, spoken, cached } of jobs) Object.assign(seg, { audio, seconds, spoken, cached });
+for (const g of slides.flatMap(segmentsOf).filter((x) => x.clip)) Object.assign(g, { seconds: probeSeconds(g.audio), spoken: '', cached: true });
 
 // ---- timeline --------------------------------------------------------------------------------------
 for (const s of slides) {
@@ -435,7 +442,7 @@ for (const s of slides) {
     st.spoken = st.segments.map((g) => g.spoken ?? '').join(' ').trim();
   }
 }
-const timeline = planTimeline(slides, { timing, fps: FPS, lang: spec.lang ?? voice.language ?? 'en' });
+const timeline = planTimeline(slides, { timing, fps: FPS, lang: spec.lang ?? 'en' });
 
 // ---- encode: each step's video and audio, exactly the same length -----------------------------------
 const ff = (args) => execFileSync('ffmpeg', ['-nostdin', '-y', '-v', 'error', ...args]);
@@ -447,11 +454,12 @@ slides.forEach((s, si) => {
   s.steps.forEach((st, k) => {
     Object.assign(st, timeline.steps[si][k]); // start, lead, speech, frameCount, duration
     // words per second, to catch takes that came out garbled, truncated or stretched
-    const said = st.segments.reduce((n, g) => n + (g.seconds ?? 0), 0);
+    const voiced = st.segments.filter((g) => g.input);
+    const said = voiced.reduce((n, g) => n + (g.seconds ?? 0), 0);
     if (said) {
-      const words = st.spokenInput.split(/\s+/).filter(Boolean).length;
+      const words = voiced.map((g) => g.spoken ?? '').join(' ').split(/\s+/).filter(Boolean).length;
       st.wps = words / said;
-      if (words >= 6 && (st.wps < 1.7 || st.wps > 3.9)) problem(s.n, 'warn', `step ${st.i}: ${st.wps.toFixed(1)} words/s is unusual; listen to it, and try another seed if it sounds wrong`);
+      if (words >= 6 && (st.wps < 1.7 || st.wps > 3.9)) problem(s.n, 'warn', `step ${st.i}: ${st.wps.toFixed(1)} words/s is unusual; listen to it, and rephrase it if it sounds wrong`);
     }
     const base = `${pad(s.n)}-${st.i}`;
     const enc = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '17', '-pix_fmt', 'yuv420p', '-r', String(FPS), '-g', String(FPS * 10), '-frames:v', String(st.frameCount)];
@@ -545,8 +553,9 @@ const report = {
     title: s.title,
     start: s.steps[0].start,
     seconds: s.steps.reduce((n, st) => n + st.duration, 0),
-    steps: s.steps.map((st) => ({ i: st.i, seconds: st.duration, wps: st.wps && Number(st.wps.toFixed(2)), seed: st.seed ?? voice.seed, cached: st.segments.every((g) => g.cached ?? true) })),
+    steps: s.steps.map((st) => ({ i: st.i, seconds: st.duration, wps: st.wps && Number(st.wps.toFixed(2)), cached: st.segments.every((g) => g.cached ?? true) })),
   })),
+  guessed: Object.fromEntries(guessed),
   problems,
 };
 writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2));

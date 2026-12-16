@@ -1,7 +1,7 @@
 // node --test tests/*.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { lintSpoken, makeLexicon, parseSay, resolveStyles } from '../scripts/lib/narration.mjs';
+import { STYLES, lintSpoken, makeLexicon, parseSay } from '../scripts/lib/narration.mjs';
 
 const shape = (segments) => segments.map(({ text, style, voice, pauseAfter }) => ({ text, style, voice, pauseAfter }));
 
@@ -47,6 +47,20 @@ test('brackets that are not cues stay in the text, and the lint flags them', () 
   assert.ok(lintSpoken(segments[0].input).some((f) => f.what.startsWith('symbol')));
 });
 
+test('a word can carry its pronunciation: the voice gets the markup, captions the word', () => {
+  const { display, segments } = parseSay('Ask [Kokoro](/kˈOkəɹO/) to [dry](/dɹˈI/) it. [dry] Deadpan.');
+  assert.equal(display, 'Ask Kokoro to dry it. Deadpan.');
+  assert.equal(segments[0].input, 'Ask [Kokoro](/kˈOkəɹO/) to [dry](/dɹˈI/) it.', 'a word that names a cue is still a word');
+  assert.deepEqual(lintSpoken(segments[0].input), [], 'markup is not a symbol to flag');
+});
+
+test("[play FILE] plays a recording between the narrator's words", () => {
+  const { display, segments } = parseSay('Before: [play before/1.wav] [beat] After.');
+  assert.equal(display, 'Before: After.');
+  assert.deepEqual(segments.map((g) => [g.text, g.clip ?? null, g.pauseAfter]), [['Before:', null, 0], ['', 'before/1.wav', 0.55], ['After.', null, 0]]);
+  assert.equal(segments[1].input, '', 'a clip is not read');
+});
+
 test('malformed pauses are not cues', () => {
   for (const bad of ['[pause]', '[pause .]', '[pause 1.2.3]', '[paused]']) {
     const { segments } = parseSay(`A ${bad} B`);
@@ -55,38 +69,23 @@ test('malformed pauses are not cues', () => {
   }
 });
 
-test('the lexicon replaces whole tokens only, longest first', () => {
+test("the lexicon replaces whole tokens only, longest first, before the voice's own rules", () => {
   const lex = makeLexicon({ 'spec.mjs': 'spec dot M J S', TTS: 'T T S', 'TTS-2': 'T T S two' });
   assert.equal(lex('Edit spec.mjs, not myspec.mjs. TTS and TTS-2.'), 'Edit spec dot M J S, not myspec.mjs. T T S and T T S two.');
-  const { segments } = parseSay('Open spec.mjs.', { lexicon: lex });
-  assert.equal(segments[0].input, 'Open spec dot M J S.');
+  const { segments } = parseSay('Open spec.mjs.', { lexicon: lex, speak: (t) => `<${t}>` });
+  assert.equal(segments[0].input, '<Open spec dot M J S.>');
   assert.equal(segments[0].text, 'Open spec.mjs.');
 });
 
-test('styles resolve to recorded style voices, and report the ones missing', () => {
-  const { segments } = parseSay('[dry] One. [up] Two.');
-  const missing = resolveStyles(segments, 'alex', (n) => n === 'alex-dry');
-  assert.deepEqual(segments.map((g) => g.voice), ['alex-dry', null]);
-  assert.deepEqual([...missing], ['up']);
+test('[dry] and [up] change the pace of what they cover', () => {
+  const { segments } = parseSay('Plain. [dry] One. [up] Two. [plain] Three.');
+  assert.deepEqual(segments.map((g) => g.speed), [undefined, STYLES.dry, STYLES.up, undefined]);
+  assert.ok(STYLES.dry < 1 && STYLES.up > 1);
 });
 
-test('lint: file names, flags, paths and identifiers', () => {
-  const kinds = (t) => lintSpoken(t).map((f) => f.what);
-  assert.ok(kinds('Run build.mjs').includes('file name'));
-  assert.ok(kinds('pass --check first').includes('command-line flag'));
-  assert.ok(kinds('in src/lib/x').includes('path'));
-  assert.ok(kinds('the voice_name field').includes('snake_case identifier'));
-  assert.deepEqual(kinds('At 10:30 it ran.'), []);
-});
-
-test('lint: dotted file names are flagged even when they contain a domain ending', () => {
-  for (const t of ['Edit vite.config.ts now', 'Open app.component.ts', 'see next.config.js', 'run my.dev.json', 'the api.io.ts file']) {
-    assert.ok(lintSpoken(t).some((f) => f.what === 'file name'), t);
-  }
-});
-
-test('lint: things Reverb reads fine are not flagged', () => {
-  for (const t of ['This is pull request #92.', 'See https://example.com/docs/setup today.', 'Go to example.com.', 'visit docs.acme.io, then', 'On macOS and iPhone.', 'Tests and/or docs.', 'Back in the 1990s.']) {
-    assert.deepEqual(lintSpoken(t), [], t);
-  }
+test('lint: symbols and letter-digit mixes left in what the voice reads', () => {
+  const kinds = (t) => lintSpoken(t).map((f) => f.token);
+  assert.deepEqual(kinds('if a == b { return }'), ['=', '=', '{', '}']);
+  assert.deepEqual(kinds('build it on x86 64 with abc123 now'), ['abc123']);
+  for (const t of ['At ten thirty it ran.', 'An MP4 in S3, the 3rd time, in the 1990s.', 'number ninety-two']) assert.deepEqual(lintSpoken(t), [], t);
 });

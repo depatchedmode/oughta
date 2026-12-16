@@ -4,18 +4,21 @@
 // Cues inside a say string:
 //   [beat]          a short pause (0.55 s), e.g. before a punchline
 //   [pause 1.2]     a pause of n seconds
-//   [dry] [up]      read what follows in that style of the narrator: the recorded voice "<voice>-dry"
-//                   or "<voice>-up" (e.g. alex-dry), until [plain] or another voice cue
-//   [voice NAME]    read what follows in another voice (a preset or a recorded voice), e.g. to play
-//                   a sample of it; ends the same way
+//   [dry] [up]      read what follows a touch slower (deadpan) or quicker (pleased), until [plain]
+//                   or another voice cue
+//   [voice NAME]    read what follows in another voice, e.g. to play a sample of it; ends the same way
+//   [play FILE]     play an audio file (relative to the spec), e.g. a recording to compare
 //   [plain]         back to the narrator, after 0.3 s so the aside lands
-// Anything else in brackets is not a cue: it stays in the text, and the lint flags it.
+// A word can carry its own pronunciation, [word](/phonemes/), in misaki's phonemes; captions show
+// the word. Anything else in brackets is not a cue: it stays in the text, and the lint flags it.
 // Cues never appear in captions or narration.md's display text.
+import { unmark } from './speakable.mjs';
 
-export const STYLES = ['dry', 'up'];
+/** Kokoro can't change its delivery, so a style is a change of pace. */
+export const STYLES = { dry: 0.92, up: 1.06 };
 export const BEAT = 0.55;
 export const ASIDE_GAP = 0.3;
-const CUE = new RegExp(`\\[(?:(?<beat>beat)|pause\\s+(?<pause>\\d+(?:\\.\\d+)?)|voice\\s+(?<voice>[\\w-]+)|(?<plain>plain)|(?<style>${STYLES.join('|')}))\\]`, 'gi');
+const CUE = new RegExp(`\\[(?:(?<beat>beat)|pause\\s+(?<pause>\\d+(?:\\.\\d+)?)|voice\\s+(?<voice>[\\w-]+)|play\\s+(?<play>[^\\]\\s]+)|(?<plain>plain)|(?<style>${Object.keys(STYLES).join('|')}))\\](?!\\()`, 'gi');
 
 /**
  * Whole-token replacement of display text with spoken text, in one pass: longer entries win where
@@ -32,11 +35,11 @@ export function makeLexicon(entries = {}) {
 
 /**
  * Split one narration step into segments of one voice each.
- * Returns { display, segments: [{ text, input, style, voice, pauseAfter }] }, where style is 'dry' or
- * 'up' (resolved to a voice later, see resolveStyles), voice is a [voice NAME] cue's name, and input
- * is the text after the lexicon.
+ * Returns { display, segments: [{ text, input, style, voice, speed, clip, pauseAfter }] }: style is
+ * 'dry' or 'up' and speed its pace, voice a [voice NAME] cue's name, clip a [play FILE] cue's file,
+ * and input the text the voice reads: after the lexicon, then speak (speakable.mjs).
  */
-export function parseSay(text, { lexicon = (t) => t } = {}) {
+export function parseSay(text, { lexicon = (t) => t, speak = (t) => t } = {}) {
   const segments = [];
   let current = { style: null, voice: null };
   let last = 0;
@@ -54,7 +57,10 @@ export function parseSay(text, { lexicon = (t) => t } = {}) {
     last = m.index + m[0].length;
     if (g.beat) push(chunk, BEAT);
     else if (g.pause) push(chunk, Number(g.pause));
-    else {
+    else if (g.play) {
+      push(chunk, 0);
+      segments.push({ text: '', style: null, voice: null, clip: g.play, pauseAfter: 0 });
+    } else {
       const next = g.plain ? { style: null, voice: null } : g.voice ? { style: null, voice: g.voice } : { style: g.style.toLowerCase(), voice: null };
       const leaving = (current.style || current.voice) && (next.style !== current.style || next.voice !== current.voice);
       push(chunk, leaving ? ASIDE_GAP : 0);
@@ -62,62 +68,34 @@ export function parseSay(text, { lexicon = (t) => t } = {}) {
     }
   }
   push(text.slice(last), 0);
-  for (const seg of segments) seg.input = lexicon(seg.text);
-  const display = text.replace(CUE, ' ').replace(/\s+([,.!?;:])/g, '$1').replace(/\s+/g, ' ').trim();
+  for (const seg of segments) {
+    seg.input = seg.text ? speak(lexicon(seg.text)) : '';
+    seg.speed = seg.style ? STYLES[seg.style] : undefined;
+  }
+  const display = unmark(text.replace(CUE, ' ')).replace(/\s+([,.!?;:])/g, '$1').replace(/\s+/g, ' ').trim();
   return { display, segments };
 }
 
-/**
- * Give styled segments a voice: [dry] → "<narrator>-dry" when that recorded voice exists, else the
- * narrator. Returns the styles that had no recording, so the build can say so.
- */
-export function resolveStyles(segments, narrator, hasRecording) {
-  const missing = new Set();
-  for (const seg of segments) {
-    if (!seg.style) continue;
-    const name = narrator ? `${narrator}-${seg.style}` : null;
-    if (name && hasRecording(name)) seg.voice = name;
-    else missing.add(seg.style);
-  }
-  return missing;
-}
-
-// Things a voice reads badly, found in the spoken text (after the lexicon).
+// Things the voice would read badly, found in what it reads: the text after the lexicon,
+// speakable.mjs (file names, paths, flags, identifiers, units) and Verbalis (numbers, #92, 200ms).
 const CODEY = [
-  [/\S+\.(md|json|mjs|js|ts|tsx|py|toml|yaml|yml|sh|txt|css|html)\b/g, 'file name'],
-  [/(?:^|\s)--?[a-z][\w-]*/g, 'command-line flag'],
-  [/\b\w+[/\\]\w+[/\\]?\S*/g, 'path'],
-  [/\b\w*_\w+\b/g, 'snake_case identifier'],
-  [/\b[a-z]+[A-Z]\w*\b/g, 'camelCase identifier'],
-  [/\b\w+:\w+\b/g, 'colon-joined token'],
-  [/[`<>{}[\]()#|*=~]/g, 'symbol the voice drops or reads oddly'],
-  [/\b\d+(\.\d+)?(ms|s|kb|mb|gb|px)\b/gi, 'number with unit suffix'],
+  [/[<>{}[\]()|=^\\#@$%&*_~`]/g, 'symbol the voice drops or reads oddly'],
+  [/\b\w*\d[a-z]+\w*\b|\b[a-z]+\d\w*\b/gi, 'mix of letters and digits'],
 ];
+// Mixes that read fine: ordinals (3rd), decades (1990s), versions spelled out by Verbalis, and
+// names like MP4, S3, H264 or x86, where each part is said as written.
+const FINE = /^(?:\d+(?:st|nd|rd|th|s)|[A-Z]+\d+|\d+[A-Z]|[a-z]\d+)$/;
 
-// Things that look code-like but read fine: Reverb says URLs and "#92" itself, product names
-// like macOS and iPhone are words, "and/or" is a phrase, and "1990s" is a decade.
-// A domain counts only where its ending ends the word, so vite.config.ts isn't a "vite.co" URL.
-const URL = /\bhttps?:\/\/\S+|\b[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|app|ai|co|uk)(?:\/\S*|(?=$|[\s,;:!?)'"]|\.(?:\s|$)))/gi;
-const FINE = [
-  ['symbol the voice drops or reads oddly', (t, at, s) => t === '#' && /\d/.test(s[at + 1] ?? '')],
-  ['camelCase identifier', (t) => /^(?:[a-z]+OS|i(?:Phone|Pad|Mac|Cloud|Pod)|eBay)$/.test(t)],
-  ['path', (t) => /^(and|either)\/or$/i.test(t)],
-  ['colon-joined token', (t) => /^\d+:\d+$/.test(t)], // times
-  ['number with unit suffix', (t) => /^\d{3}0s$/.test(t)], // decades: the 1990s
-];
-
-/** [{ token, what }] for each thing in spoken text that the voice would read badly. */
-export function lintSpoken(spoken) {
-  const urls = [...spoken.matchAll(URL)].map((m) => [m.index, m.index + m[0].length]);
-  const inUrl = (at) => urls.some(([a, b]) => at >= a && at < b);
+/** [{ token, what }] for each thing in the text Kokoro reads (markup allowed) that it would read badly. */
+export function lintSpoken(text) {
+  const plain = unmark(text);
   const found = [];
   for (const [re, what] of CODEY) {
-    for (const m of spoken.matchAll(re)) {
-      const token = m[0].trim();
-      const at = m.index + m[0].indexOf(token);
-      if (inUrl(at) || FINE.some(([w, ok]) => w === what && ok(token, at, spoken))) continue;
-      found.push({ token, what });
+    for (const m of plain.matchAll(re)) {
+      if (what.startsWith('mix') && FINE.test(m[0])) continue;
+      found.push({ token: m[0], what });
     }
   }
   return found;
 }
+
